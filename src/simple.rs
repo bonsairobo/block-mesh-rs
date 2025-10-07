@@ -1,6 +1,4 @@
-use crate::{
-    bounds::assert_in_bounds, IdentityVoxel, OrientedBlockFace, UnitQuadBuffer, UnorientedUnitQuad, Voxel, VoxelVisibility,
-};
+use crate::{bounds::assert_in_bounds, IdentityVoxel, OrientedBlockFace, UnitQuadBuffer, UnorientedUnitQuad, Voxel, VoxelView, VoxelVisibility};
 
 use ilattice::glam::UVec3;
 use ilattice::prelude::Extent;
@@ -10,15 +8,15 @@ use ndshape::Shape;
 /// A fast and simple meshing algorithm that produces a single quad for every visible face of a block.
 ///
 /// This is faster than [`greedy_quads`](crate::greedy_quads) but it produces many more quads.
-pub fn visible_block_faces<T, S>(
-    voxels: &[T],
+pub fn visible_block_faces<'a, T, S>(
+    voxels: &'a impl VoxelView<'a, T>,
     voxels_shape: &S,
     min: [u32; 3],
     max: [u32; 3],
     faces: &[OrientedBlockFace; 6],
     output: &mut UnitQuadBuffer,
 ) where
-    T: Voxel,
+    T: Voxel + 'a,
     S: Shape<3, Coord = u32>,
 {
     visible_block_faces_with_voxel_view::<_, IdentityVoxel<T>, _>(
@@ -35,16 +33,16 @@ pub fn visible_block_faces<T, S>(
 /// with the additional ability to interpret the array as some other type.
 /// Use this if you want to mesh the same array multiple times
 /// with different sets of voxels being visible.
-pub fn visible_block_faces_with_voxel_view<'a, T, V, S>(
-    voxels: &'a [T],
+pub fn visible_block_faces_with_voxel_view<'a, T: 'a, V, S>(
+    voxels: &'a impl VoxelView<'a, T>,
     voxels_shape: &S,
     min: [u32; 3],
     max: [u32; 3],
     faces: &[OrientedBlockFace; 6],
     output: &mut UnitQuadBuffer,
 ) where
-    V: Voxel + From<&'a T>,
-    S: Shape<3, Coord = u32>,
+    V:  Voxel + From<&'a T>,
+    S:  Shape<3, Coord = u32>,
 {
     assert_in_bounds(voxels, voxels_shape, min, max);
 

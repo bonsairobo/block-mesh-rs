@@ -1,9 +1,14 @@
+use crate::VoxelView;
 use ilattice::glam::UVec3;
 use ilattice::prelude::Extent;
 use ndshape::Shape;
 
-pub fn assert_in_bounds<T, S>(voxels: &[T], voxels_shape: &S, min: [u32; 3], max: [u32; 3])
-where
+pub fn assert_in_bounds<'a, T, S>(
+    voxels: &impl VoxelView<'a, T>,
+    voxels_shape: &S,
+    min: [u32; 3],
+    max: [u32; 3],
+) where
     S: Shape<3, Coord = u32>,
 {
     assert!(
