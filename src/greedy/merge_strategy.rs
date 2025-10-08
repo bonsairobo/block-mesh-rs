@@ -1,12 +1,12 @@
 use crate::greedy::face_needs_mesh;
 use crate::Voxel;
-
+use crate::VoxelView;
 use super::MergeVoxel;
 
 // TODO: implement a MergeStrategy for voxels with an ambient occlusion value at each vertex
 
 /// A strategy for merging cube faces into quads.
-pub trait MergeStrategy {
+pub trait MergeStrategy<'a> {
     type Voxel;
 
     /// Return the width and height of the quad that should be constructed.
@@ -33,11 +33,11 @@ pub trait MergeStrategy {
         max_width: u32,
         max_height: u32,
         face_strides: &FaceStrides,
-        voxels: &[Self::Voxel],
+        voxels: &'a impl VoxelView<'a, Self::Voxel>,
         visited: &[bool],
     ) -> (u32, u32)
     where
-        Self::Voxel: Voxel;
+        Self::Voxel: Voxel + 'a;
 }
 
 pub struct FaceStrides {
@@ -51,7 +51,7 @@ pub struct VoxelMerger<T> {
     marker: std::marker::PhantomData<T>,
 }
 
-impl<T> MergeStrategy for VoxelMerger<T>
+impl<'a, T: 'a> MergeStrategy<'a> for VoxelMerger<T>
 where
     T: MergeVoxel,
 {
@@ -62,9 +62,9 @@ where
         max_width: u32,
         max_height: u32,
         face_strides: &FaceStrides,
-        voxels: &[T],
+        voxels: &'a impl VoxelView<'a, Self::Voxel>,
         visited: &[bool],
-    ) -> (u32, u32) {
+    ) -> (u32, u32) where Self::Voxel: Voxel + 'a {
         // Greedily search for the biggest visible quad where all merge values are the same.
         let quad_value = voxels.get_unchecked(min_index as usize).merge_value();
         let quad_neighbour_value = voxels
@@ -109,9 +109,9 @@ where
     }
 }
 
-impl<T> VoxelMerger<T> {
+impl<'a, T: 'a> VoxelMerger<T> {
     unsafe fn get_row_width(
-        voxels: &[T],
+        voxels: &'a impl VoxelView<'a, T>,
         visited: &[bool],
         quad_merge_voxel_value: &T::MergeValue,
         quad_merge_voxel_value_facing_neighbour: &T::MergeValueFacingNeighbour,

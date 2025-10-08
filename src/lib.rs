@@ -83,6 +83,7 @@ pub mod geometry;
 mod greedy;
 mod simple;
 
+use std::ops::Index;
 pub use buffer::*;
 #[doc(inline)]
 pub use geometry::*;
@@ -123,5 +124,56 @@ impl<'a, T: Voxel> Voxel for IdentityVoxel<'a, T> {
 impl<'a, T: Voxel> From<&'a T> for IdentityVoxel<'a, T> {
     fn from(voxel: &'a T) -> Self {
         Self(voxel)
+    }
+}
+
+/// A zero-copy random-access view over voxels.
+pub trait VoxelView<'a, T> {
+    /// Total number of addressable voxels.
+    fn len(&self) -> usize;
+
+    /// Safe access (used by asserts / debug) – may do a bounds check.
+    fn get(&'a self, i: usize) -> Option<&'a T>;
+
+    /// Unsafe access without bounds checks. Caller must guarantee `i < len()`.
+    unsafe fn get_unchecked(&'a self, i: usize) -> &'a T {
+        self.get(i).unwrap()
+    }
+}
+
+// Blanket impls for common containers
+impl<'a, T> VoxelView<'a, T> for &'a [T] {
+    #[inline] fn len(&self) -> usize { <[T]>::len(self) }
+    #[inline] fn get(&'a self, i: usize) -> Option<&'a T> { <[T]>::get(self, i) }
+    #[inline] unsafe fn get_unchecked(&'a self, i: usize) -> &'a T { <[T]>::get_unchecked(*self, i) }
+}
+
+impl<'a, T> VoxelView<'a, T> for &'a Vec<T> {
+    #[inline] fn len(&self) -> usize { Vec::<T>::len(self) }
+    #[inline] fn get(&'a self, i: usize) -> Option<&'a T> { self.as_slice().get(i) }
+    #[inline] unsafe fn get_unchecked(&'a self, i: usize) -> &'a T { self.as_slice().get_unchecked(i) }
+}
+
+impl<'a, T> VoxelView<'a, T> for Vec<T> {
+    #[inline] fn len(&self) -> usize { Vec::<T>::len(self) }
+    #[inline] fn get(&'a self, i: usize) -> Option<&'a T> { self.as_slice().get(i) }
+    #[inline] unsafe fn get_unchecked(&self, i: usize) -> &T { self.as_slice().get_unchecked(i) }
+}
+
+impl<'a, T, const N: usize> VoxelView<'a, T> for &'a [T; N] {
+    #[inline] fn len(&self) -> usize { N }
+    #[inline] fn get(&'a self, i: usize) -> Option<&'a T> { self.as_slice().get(i) }
+    #[inline]
+    unsafe fn get_unchecked(&'a self, i: usize) -> &'a T {
+        <[T]>::get_unchecked(&self[..], i)
+    }
+}
+
+impl<'a, T, const N: usize> VoxelView<'a, T> for [T; N] {
+    #[inline] fn len(&self) -> usize { N }
+    #[inline] fn get(&'a self, i: usize) -> Option<&'a T> { self.as_slice().get(i) }
+    #[inline]
+    unsafe fn get_unchecked(&'a self, i: usize) -> &'a T {
+        <[T]>::get_unchecked(&self[..], i)
     }
 }

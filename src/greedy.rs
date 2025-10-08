@@ -2,7 +2,7 @@ mod merge_strategy;
 
 pub use merge_strategy::*;
 
-use crate::{bounds::assert_in_bounds, OrientedBlockFace, QuadBuffer, UnorientedQuad, Voxel, VoxelVisibility};
+use crate::{bounds::assert_in_bounds, OrientedBlockFace, QuadBuffer, UnorientedQuad, Voxel, VoxelVisibility, VoxelView};
 
 use ilattice::glam::UVec3;
 use ilattice::prelude::Extent;
@@ -59,7 +59,7 @@ impl GreedyQuadsBuffer {
 /// All quads created will have the same "merge value" as defined by the [`MergeVoxel`] trait. The quads can be post-processed
 /// into meshes as the user sees fit.
 pub fn greedy_quads<T, S>(
-    voxels: &[T],
+    voxels: &impl for<'a> VoxelView<'a, T>,
     voxels_shape: &S,
     min: [u32; 3],
     max: [u32; 3],
@@ -80,8 +80,8 @@ pub fn greedy_quads<T, S>(
 }
 
 /// Run the greedy meshing algorithm with a custom quad merging strategy using the [`MergeStrategy`] trait.
-pub fn greedy_quads_with_merge_strategy<T, S, Merger>(
-    voxels: &[T],
+pub fn greedy_quads_with_merge_strategy<'a, T: 'a, S, Merger>(
+    voxels: &'a impl VoxelView<'a, T>,
     voxels_shape: &S,
     min: [u32; 3],
     max: [u32; 3],
@@ -90,7 +90,7 @@ pub fn greedy_quads_with_merge_strategy<T, S, Merger>(
 ) where
     T: Voxel,
     S: Shape<3, Coord = u32>,
-    Merger: MergeStrategy<Voxel = T>,
+    Merger: MergeStrategy<'a, Voxel = T>,
 {
     assert_in_bounds(voxels, voxels_shape, min, max);
 
@@ -113,8 +113,8 @@ pub fn greedy_quads_with_merge_strategy<T, S, Merger>(
     }
 }
 
-fn greedy_quads_for_face<T, S, Merger>(
-    voxels: &[T],
+fn greedy_quads_for_face<'a, T: 'a, S, Merger>(
+    voxels: &'a impl VoxelView<'a, T>,
     voxels_shape: &S,
     interior: Extent<UVec3>,
     face: &OrientedBlockFace,
@@ -123,7 +123,7 @@ fn greedy_quads_for_face<T, S, Merger>(
 ) where
     T: Voxel,
     S: Shape<3, Coord = u32>,
-    Merger: MergeStrategy<Voxel = T>,
+    Merger: MergeStrategy<'a, Voxel = T>,
 {
     visited.fill(false);
 
@@ -226,11 +226,11 @@ fn greedy_quads_for_face<T, S, Merger>(
 
 /// Returns true iff the given `voxel` face needs to be meshed. This means that we haven't already meshed it, it is non-empty,
 /// and it's visible (not completely occluded by an adjacent voxel).
-pub(crate) unsafe fn face_needs_mesh<T>(
+pub(crate) unsafe fn face_needs_mesh<'a, T: 'a>(
     voxel: &T,
     voxel_stride: u32,
     visibility_offset: u32,
-    voxels: &[T],
+    voxels: &'a impl VoxelView<'a, T>,
     visited: &[bool],
 ) -> bool
 where
