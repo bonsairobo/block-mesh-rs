@@ -1,5 +1,6 @@
 use crate::{
-    bounds::assert_in_bounds, IdentityVoxel, OrientedBlockFace, UnitQuadBuffer, UnorientedUnitQuad, Voxel, VoxelVisibility,
+    bounds::{assert_in_bounds, strided_indices_in_bounds},
+    IdentityVoxel, OrientedBlockFace, UnitQuadBuffer, UnorientedUnitQuad, Voxel, VoxelVisibility,
 };
 
 use ilattice::glam::UVec3;
@@ -62,13 +63,31 @@ pub fn visible_block_faces_with_voxel_view<'a, T, V, S>(
     let x_stride = voxels_shape.linearize([1, 0, 0]).wrapping_sub(origin);
     let y_stride = voxels_shape.linearize([0, 1, 0]).wrapping_sub(origin);
     let z_stride = voxels_shape.linearize([0, 0, 1]).wrapping_sub(origin);
+    let axis_strides = [x_stride, y_stride, z_stride];
     let kernel_strides = faces.map(|face| {
-        voxels_shape
-            .linearize(face.signed_normal().as_uvec3().to_array())
-            .wrapping_sub(origin)
+        let [n_axis, _, _] = face.permutation.axes();
+        let stride = axis_strides[n_axis.index()];
+        if face.n_sign > 0 {
+            stride
+        } else {
+            0u32.wrapping_sub(stride)
+        }
     });
 
     let mut z_index = voxels_shape.linearize(interior_min);
+    assert!(
+        strided_indices_in_bounds(
+            z_index,
+            [
+                (interior_shape[0], x_stride),
+                (interior_shape[1], y_stride),
+                (interior_shape[2], z_stride),
+            ],
+            &kernel_strides,
+            voxels.len(),
+        ),
+        "shape strides exceed voxel buffer bounds"
+    );
     let x_start = interior_min[0];
     let y_start = interior_min[1];
     let z_start = interior_min[2];
@@ -80,6 +99,8 @@ pub fn visible_block_faces_with_voxel_view<'a, T, V, S>(
             let y = y_start + dy;
             let mut p_index = y_index;
             for dx in 0..interior_shape[0] {
+                // SAFETY: `strided_indices_in_bounds` verified all visited indices and
+                // `kernel_strides` neighbors stay within `0..voxels.len()`.
                 let p_voxel = V::from(unsafe { voxels.get_unchecked(p_index as usize) });
                 let p_vis = p_voxel.get_visibility();
 
@@ -168,4 +189,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn visible_block_faces_handles_reversed_shape_and_empty_interior() {
+        struct ReversedXShape([u32; 3]);
+        impl Shape<3> for ReversedXShape {
+            type Coord = u32;
+            fn size(&self) -> u32 {
+                self.0[0] * self.0[1] * self.0[2]
+            }
+            fn usize(&self) -> usize {
+                self.size() as usize
+            }
+            fn as_array(&self) -> [u32; 3] {
+                self.0
+            }
+            fn linearize(&self, [x, y, z]: [u32; 3]) -> u32 {
+                let [sx, sy, _] = self.0;
+                (sx - 1)
+                    .wrapping_sub(x)
+                    .wrapping_add(sx.wrapping_mul(y))
+                    .wrapping_add(sx.wrapping_mul(sy).wrapping_mul(z))
+            }
+            fn delinearize(&self, i: u32) -> [u32; 3] {
+                let [sx, sy, _] = self.0;
+                let z = i / (sx * sy);
+                let rem = i % (sx * sy);
+                let y = rem / sx;
+                let x = (sx - 1) - (rem % sx);
+                [x, y, z]
+            }
+        }
+
+        type Shape6 = ConstShape3u32<6, 6, 6>;
+        let rev = ReversedXShape([6, 6, 6]);
+        let mut ref_voxels = [EMPTY; Shape6::SIZE as usize];
+        let mut rev_voxels = [EMPTY; Shape6::SIZE as usize];
+        for z in 2..=3 {
+            for y in 2..=3 {
+                for x in 2..=3 {
+                    ref_voxels[<Shape6 as ConstShape<3>>::linearize([x, y, z]) as usize] =
+                        BoolVoxel(true);
+                    rev_voxels[rev.linearize([x, y, z]) as usize] = BoolVoxel(true);
+                }
+            }
+        }
+
+        let faces = &RIGHT_HANDED_Y_UP_CONFIG.faces;
+        let mut ref_buf = UnitQuadBuffer::new();
+        let mut rev_buf = UnitQuadBuffer::new();
+        visible_block_faces(&ref_voxels, &Shape6 {}, [0; 3], [5; 3], faces, &mut ref_buf);
+        visible_block_faces(&rev_voxels, &rev, [0; 3], [5; 3], faces, &mut rev_buf);
+        assert_eq!(rev_buf.groups, ref_buf.groups);
+        assert_eq!(rev_buf.num_quads(), 24);
+
+        rev_buf.reset();
+        visible_block_faces(&rev_voxels, &rev, [1; 3], [2; 3], faces, &mut rev_buf);
+        assert_eq!(rev_buf.num_quads(), 0);
+    }
 }

@@ -2,7 +2,10 @@ mod merge_strategy;
 
 pub use merge_strategy::*;
 
-use crate::{bounds::assert_in_bounds, OrientedBlockFace, QuadBuffer, UnorientedQuad, Voxel, VoxelVisibility};
+use crate::{
+    bounds::{assert_in_bounds, strided_indices_in_bounds},
+    OrientedBlockFace, QuadBuffer, UnorientedQuad, Voxel, VoxelVisibility,
+};
 
 use ilattice::glam::UVec3;
 use ilattice::prelude::Extent;
@@ -191,6 +194,20 @@ fn greedy_quads_for_face<T, S, Merger>(
     let v_ub = interior_min[i_v] + interior_shape[i_v];
 
     let mut slice_base_index = voxels_shape.linearize(interior_min);
+    assert!(
+        visited.len() == voxels.len()
+            && strided_indices_in_bounds(
+                slice_base_index,
+                [
+                    (num_slices, n_stride),
+                    (outer_len, outer_stride),
+                    (inner_len, inner_stride),
+                ],
+                &[face_strides.visibility_offset],
+                voxels.len(),
+            ),
+        "shape strides exceed voxel buffer bounds"
+    );
     let mut emitted_any = false;
 
     for n_step in 0..num_slices {
@@ -203,6 +220,8 @@ fn greedy_quads_for_face<T, S, Merger>(
             let mut quad_min_index = row_index;
 
             for inner_step in 0..inner_len {
+                // SAFETY: `strided_indices_in_bounds` verified all visited indices and
+                // `visibility_offset` neighbors stay within `0..voxels.len() == visited.len()`.
                 let quad_min_voxel = unsafe { voxels.get_unchecked(quad_min_index as usize) };
                 if unsafe {
                     face_needs_mesh(
@@ -232,30 +251,31 @@ fn greedy_quads_for_face<T, S, Merger>(
                     debug_assert!(quad_height >= 1);
                     debug_assert!(quad_height <= max_height);
 
-                    // Mark the quad as visited directly along face strides.
-                    let mut mark_row = quad_min_index as usize;
+                    // Mark the quad as visited directly along face strides using checked indexing
+                    // and u32 modular arithmetic so arbitrary shapes cannot write out of bounds.
                     if u_stride == 1 {
                         let width = quad_width as usize;
+                        let mut mark_row = quad_min_index;
                         for _ in 0..quad_height {
-                            unsafe {
-                                visited
-                                    .get_unchecked_mut(mark_row..mark_row + width)
-                                    .fill(true);
-                            }
-                            mark_row = mark_row.wrapping_add(v_stride as usize);
+                            visited[mark_row as usize..][..width].fill(true);
+                            mark_row = mark_row.wrapping_add(v_stride);
+                        }
+                    } else if v_stride == 1 {
+                        let height = quad_height as usize;
+                        let mut mark_col = quad_min_index;
+                        for _ in 0..quad_width {
+                            visited[mark_col as usize..][..height].fill(true);
+                            mark_col = mark_col.wrapping_add(u_stride);
                         }
                     } else {
-                        let u_step = u_stride as usize;
-                        let v_step = v_stride as usize;
+                        let mut mark_row = quad_min_index;
                         for _ in 0..quad_height {
                             let mut mark_idx = mark_row;
                             for _ in 0..quad_width {
-                                unsafe {
-                                    *visited.get_unchecked_mut(mark_idx) = true;
-                                }
-                                mark_idx = mark_idx.wrapping_add(u_step);
+                                visited[mark_idx as usize] = true;
+                                mark_idx = mark_idx.wrapping_add(u_stride);
                             }
-                            mark_row = mark_row.wrapping_add(v_step);
+                            mark_row = mark_row.wrapping_add(v_stride);
                         }
                     }
                     emitted_any = true;
@@ -448,5 +468,232 @@ mod tests {
         // Minimal 2x2x2 query extent has an empty interior and must produce zero quads without panicking.
         greedy_quads(&voxels, &Shape10 {}, [1; 3], [2; 3], faces, &mut greedy_buf);
         assert_eq!(greedy_buf.quads.num_quads(), 0);
+    }
+
+    struct ReversedXShape([u32; 3]);
+
+    impl Shape<3> for ReversedXShape {
+        type Coord = u32;
+        fn size(&self) -> u32 {
+            self.0[0] * self.0[1] * self.0[2]
+        }
+        fn usize(&self) -> usize {
+            self.size() as usize
+        }
+        fn as_array(&self) -> [u32; 3] {
+            self.0
+        }
+        fn linearize(&self, [x, y, z]: [u32; 3]) -> u32 {
+            let [sx, sy, _] = self.0;
+            (sx - 1)
+                .wrapping_sub(x)
+                .wrapping_add(sx.wrapping_mul(y))
+                .wrapping_add(sx.wrapping_mul(sy).wrapping_mul(z))
+        }
+        fn delinearize(&self, i: u32) -> [u32; 3] {
+            let [sx, sy, _] = self.0;
+            let z = i / (sx * sy);
+            let rem = i % (sx * sy);
+            let y = rem / sx;
+            let x = (sx - 1) - (rem % sx);
+            [x, y, z]
+        }
+    }
+
+    struct ColMajorShape([u32; 3]);
+
+    impl Shape<3> for ColMajorShape {
+        type Coord = u32;
+        fn size(&self) -> u32 {
+            self.0[0] * self.0[1] * self.0[2]
+        }
+        fn usize(&self) -> usize {
+            self.size() as usize
+        }
+        fn as_array(&self) -> [u32; 3] {
+            self.0
+        }
+        fn linearize(&self, [x, y, z]: [u32; 3]) -> u32 {
+            let [_, sy, sz] = self.0;
+            z.wrapping_add(sz.wrapping_mul(y))
+                .wrapping_add(sz.wrapping_mul(sy).wrapping_mul(x))
+        }
+        fn delinearize(&self, i: u32) -> [u32; 3] {
+            let [_, sy, sz] = self.0;
+            let x = i / (sy * sz);
+            let rem = i % (sy * sz);
+            let y = rem / sz;
+            let z = rem % sz;
+            [x, y, z]
+        }
+    }
+
+    struct OffsetShape {
+        dims: [u32; 3],
+        offset: u32,
+    }
+
+    impl Shape<3> for OffsetShape {
+        type Coord = u32;
+        fn size(&self) -> u32 {
+            self.offset + self.dims[0] * self.dims[1] * self.dims[2]
+        }
+        fn usize(&self) -> usize {
+            self.size() as usize
+        }
+        fn as_array(&self) -> [u32; 3] {
+            self.dims
+        }
+        fn linearize(&self, [x, y, z]: [u32; 3]) -> u32 {
+            let [sx, sy, _] = self.dims;
+            self.offset
+                .wrapping_add(x)
+                .wrapping_add(sx.wrapping_mul(y))
+                .wrapping_add(sx.wrapping_mul(sy).wrapping_mul(z))
+        }
+        fn delinearize(&self, i: u32) -> [u32; 3] {
+            let [sx, sy, _] = self.dims;
+            let j = i - self.offset;
+            let z = j / (sx * sy);
+            let rem = j % (sx * sy);
+            let y = rem / sx;
+            let x = rem % sx;
+            [x, y, z]
+        }
+    }
+
+    #[test]
+    fn greedy_quads_matches_across_custom_linear_shapes() {
+        type Shape8 = ConstShape3u32<8, 8, 8>;
+        let faces = &RIGHT_HANDED_Y_UP_CONFIG.faces;
+
+        let voxel_at = |[x, y, z]: [u32; 3]| {
+            if (2..=5).contains(&x) && (2..=4).contains(&y) && (2..=5).contains(&z) {
+                MatVoxel(((x + z) % 2 + 1) as u8)
+            } else if x == 6 && (2..=4).contains(&y) && (3..=5).contains(&z) {
+                MatVoxel(255)
+            } else {
+                MatVoxel(0)
+            }
+        };
+
+        let mut ref_voxels = [MatVoxel(0); Shape8::SIZE as usize];
+        for i in 0..Shape8::SIZE {
+            let p = <Shape8 as ConstShape<3>>::delinearize(i);
+            ref_voxels[i as usize] = voxel_at(p);
+        }
+        let mut ref_buf = GreedyQuadsBuffer::new(ref_voxels.len());
+        greedy_quads(&ref_voxels, &Shape8 {}, [0; 3], [7; 3], faces, &mut ref_buf);
+
+        let check_shape = |shape: &dyn Shape<3, Coord = u32>| {
+            let mut voxels = vec![MatVoxel(0); shape.usize()];
+            for z in 0..8 {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        voxels[shape.linearize([x, y, z]) as usize] = voxel_at([x, y, z]);
+                    }
+                }
+            }
+            voxels
+        };
+
+        let rev = ReversedXShape([8, 8, 8]);
+        let rev_voxels = check_shape(&rev);
+        let mut rev_buf = GreedyQuadsBuffer::new(rev_voxels.len());
+        greedy_quads(&rev_voxels, &rev, [0; 3], [7; 3], faces, &mut rev_buf);
+        assert_eq!(rev_buf.quads.groups, ref_buf.quads.groups);
+
+        let col = ColMajorShape([8, 8, 8]);
+        let col_voxels = check_shape(&col);
+        let mut col_buf = GreedyQuadsBuffer::new(col_voxels.len());
+        greedy_quads(&col_voxels, &col, [0; 3], [7; 3], faces, &mut col_buf);
+        assert_eq!(col_buf.quads.groups, ref_buf.quads.groups);
+
+        let off = OffsetShape {
+            dims: [8, 8, 8],
+            offset: 13,
+        };
+        let off_voxels = check_shape(&off);
+        let mut off_buf = GreedyQuadsBuffer::new(off_voxels.len());
+        greedy_quads(&off_voxels, &off, [0; 3], [7; 3], faces, &mut off_buf);
+        assert_eq!(off_buf.quads.groups, ref_buf.quads.groups);
+    }
+
+    struct BadNonLinearShape;
+
+    impl Shape<3> for BadNonLinearShape {
+        type Coord = u32;
+        fn size(&self) -> u32 {
+            64
+        }
+        fn usize(&self) -> usize {
+            64
+        }
+        fn as_array(&self) -> [u32; 3] {
+            [4, 4, 4]
+        }
+        fn linearize(&self, p: [u32; 3]) -> u32 {
+            match p {
+                [0, 0, 0] => 0,
+                [1, 0, 0] => 1,
+                [0, 1, 0] => 4,
+                [0, 0, 1] => 16,
+                // Non-linear jump to the very last slot so stepping along u_stride=1 exits the slice.
+                _ => 63,
+            }
+        }
+        fn delinearize(&self, _i: u32) -> [u32; 3] {
+            [0, 0, 0]
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn greedy_quads_panics_safely_on_non_linear_out_of_bounds_shape() {
+        let voxels = [MatVoxel(1); 64];
+        let mut buf = GreedyQuadsBuffer::new(voxels.len());
+        greedy_quads(
+            &voxels,
+            &BadNonLinearShape,
+            [0; 3],
+            [3; 3],
+            &RIGHT_HANDED_Y_UP_CONFIG.faces,
+            &mut buf,
+        );
+    }
+
+    struct OversizedMerger;
+
+    impl MergeStrategy for OversizedMerger {
+        type Voxel = MatVoxel;
+
+        unsafe fn find_quad(
+            _min_index: u32,
+            _max_width: u32,
+            _max_height: u32,
+            _face_strides: &FaceStrides,
+            _voxels: &[Self::Voxel],
+            _visited: &[bool],
+        ) -> (u32, u32) {
+            // Deliberately exceed `max_width` to verify visited writes are bounds-checked.
+            (10_000, 1)
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn greedy_quads_panics_safely_on_oversized_merge_strategy() {
+        type Shape4 = ConstShape3u32<4, 4, 4>;
+        let mut voxels = [MatVoxel(0); Shape4::SIZE as usize];
+        voxels[<Shape4 as ConstShape<3>>::linearize([1, 1, 1]) as usize] = MatVoxel(1);
+        let mut buf = GreedyQuadsBuffer::new(voxels.len());
+        greedy_quads_with_merge_strategy::<_, _, OversizedMerger>(
+            &voxels,
+            &Shape4 {},
+            [0; 3],
+            [3; 3],
+            &RIGHT_HANDED_Y_UP_CONFIG.faces,
+            &mut buf,
+        );
     }
 }
