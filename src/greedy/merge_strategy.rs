@@ -1,5 +1,4 @@
-use crate::greedy::face_needs_mesh;
-use crate::Voxel;
+use crate::{Voxel, VoxelVisibility};
 
 use super::MergeVoxel;
 
@@ -72,20 +71,20 @@ where
             .merge_value_facing_neighbour();
 
         // Start by finding the widest quad in the U direction.
-        let mut row_start_stride = min_index;
-        let quad_width = Self::get_row_width(
+        // The starting voxel at `min_index` is already known to need meshing and defines
+        // `quad_value` and `quad_neighbour_value`, so scan forward from the next voxel.
+        let quad_width = 1 + Self::get_row_width(
             voxels,
             visited,
             &quad_value,
             &quad_neighbour_value,
-            face_strides.visibility_offset,
-            row_start_stride,
-            face_strides.u_stride,
-            max_width,
+            face_strides,
+            min_index.wrapping_add(face_strides.u_stride),
+            max_width - 1,
         );
 
         // Now see how tall we can make the quad in the V direction without changing the width.
-        row_start_stride += face_strides.v_stride;
+        let mut row_start_stride = min_index.wrapping_add(face_strides.v_stride);
         let mut quad_height = 1;
         while quad_height < max_height {
             let row_width = Self::get_row_width(
@@ -93,9 +92,8 @@ where
                 visited,
                 &quad_value,
                 &quad_neighbour_value,
-                face_strides.visibility_offset,
+                face_strides,
                 row_start_stride,
-                face_strides.u_stride,
                 quad_width,
             );
             if row_width < quad_width {
@@ -110,31 +108,41 @@ where
 }
 
 impl<T> VoxelMerger<T> {
+    #[inline]
     unsafe fn get_row_width(
         voxels: &[T],
         visited: &[bool],
         quad_merge_voxel_value: &T::MergeValue,
         quad_merge_voxel_value_facing_neighbour: &T::MergeValueFacingNeighbour,
-        visibility_offset: u32,
+        face_strides: &FaceStrides,
         start_stride: u32,
-        delta_stride: u32,
         max_width: u32,
     ) -> u32
     where
         T: MergeVoxel,
     {
+        let visibility_offset = face_strides.visibility_offset;
+        let delta_stride = face_strides.u_stride;
         let mut quad_width = 0;
         let mut row_stride = start_stride;
         while quad_width < max_width {
-            let voxel = voxels.get_unchecked(row_stride as usize);
-            let neighbour =
-                voxels.get_unchecked(row_stride.wrapping_add(visibility_offset) as usize);
-
-            if !face_needs_mesh(voxel, row_stride, visibility_offset, voxels, visited) {
+            if *visited.get_unchecked(row_stride as usize) {
                 break;
             }
-
-            if !voxel.merge_value().eq(quad_merge_voxel_value)
+            let voxel = voxels.get_unchecked(row_stride as usize);
+            let vis = voxel.get_visibility();
+            if vis == VoxelVisibility::Empty {
+                break;
+            }
+            let neighbour =
+                voxels.get_unchecked(row_stride.wrapping_add(visibility_offset) as usize);
+            let needs_mesh = match neighbour.get_visibility() {
+                VoxelVisibility::Empty => true,
+                VoxelVisibility::Translucent => vis == VoxelVisibility::Opaque,
+                VoxelVisibility::Opaque => false,
+            };
+            if !needs_mesh
+                || !voxel.merge_value().eq(quad_merge_voxel_value)
                 || !neighbour
                     .merge_value_facing_neighbour()
                     .eq(quad_merge_voxel_value_facing_neighbour)
@@ -144,7 +152,7 @@ impl<T> VoxelMerger<T> {
             }
 
             quad_width += 1;
-            row_stride += delta_stride;
+            row_stride = row_stride.wrapping_add(delta_stride);
         }
 
         quad_width
