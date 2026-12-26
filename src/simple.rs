@@ -52,37 +52,65 @@ pub fn visible_block_faces_with_voxel_view<'a, T, V, S>(
     let max = UVec3::from(max).as_ivec3();
     let extent = Extent::from_min_and_max(min, max);
     let interior = extent.padded(-1); // Avoid accessing out of bounds with a 3x3x3 kernel.
-    let interior =
-        Extent::from_min_and_shape(interior.minimum.as_uvec3(), interior.shape.as_uvec3());
+    if interior.shape.x <= 0 || interior.shape.y <= 0 || interior.shape.z <= 0 {
+        return;
+    }
+    let interior_min = interior.minimum.as_uvec3().to_array();
+    let interior_shape = interior.shape.as_uvec3().to_array();
 
-    let kernel_strides =
-        faces.map(|face| voxels_shape.linearize(face.signed_normal().as_uvec3().to_array()));
+    let origin = voxels_shape.linearize([0, 0, 0]);
+    let x_stride = voxels_shape.linearize([1, 0, 0]).wrapping_sub(origin);
+    let y_stride = voxels_shape.linearize([0, 1, 0]).wrapping_sub(origin);
+    let z_stride = voxels_shape.linearize([0, 0, 1]).wrapping_sub(origin);
+    let kernel_strides = faces.map(|face| {
+        voxels_shape
+            .linearize(face.signed_normal().as_uvec3().to_array())
+            .wrapping_sub(origin)
+    });
 
-    for p in interior.iter3() {
-        let p_array = p.to_array();
-        let p_index = voxels_shape.linearize(p_array);
-        let p_voxel = V::from(unsafe { voxels.get_unchecked(p_index as usize) });
+    let mut z_index = voxels_shape.linearize(interior_min);
+    let x_start = interior_min[0];
+    let y_start = interior_min[1];
+    let z_start = interior_min[2];
 
-        if let VoxelVisibility::Empty = p_voxel.get_visibility() {
-            continue;
-        }
+    for dz in 0..interior_shape[2] {
+        let z = z_start + dz;
+        let mut y_index = z_index;
+        for dy in 0..interior_shape[1] {
+            let y = y_start + dy;
+            let mut p_index = y_index;
+            for dx in 0..interior_shape[0] {
+                let p_voxel = V::from(unsafe { voxels.get_unchecked(p_index as usize) });
+                let p_vis = p_voxel.get_visibility();
 
-        for (face_index, face_stride) in kernel_strides.into_iter().enumerate() {
-            let neighbor_index = p_index.wrapping_add(face_stride);
-            let neighbor_voxel = V::from(unsafe { voxels.get_unchecked(neighbor_index as usize) });
+                if p_vis != VoxelVisibility::Empty {
+                    let p_array = [x_start + dx, y, z];
+                    let p_is_opaque = p_vis == VoxelVisibility::Opaque;
 
-            // TODO: If the face lies between two transparent voxels, we choose not to mesh it. We might need to extend the
-            // IsOpaque trait with different levels of transparency to support this.
-            let face_needs_mesh = match neighbor_voxel.get_visibility() {
-                VoxelVisibility::Empty => true,
-                VoxelVisibility::Translucent => p_voxel.get_visibility() == VoxelVisibility::Opaque,
-                VoxelVisibility::Opaque => false,
-            };
+                    for (face_index, face_stride) in kernel_strides.into_iter().enumerate() {
+                        let neighbor_index = p_index.wrapping_add(face_stride);
+                        let neighbor_voxel =
+                            V::from(unsafe { voxels.get_unchecked(neighbor_index as usize) });
 
-            if face_needs_mesh {
-                output.groups[face_index].push(UnorientedUnitQuad { minimum: p_array });
+                        // TODO: If the face lies between two transparent voxels, we choose not to mesh it. We might need to extend the
+                        // IsOpaque trait with different levels of transparency to support this.
+                        let face_needs_mesh = match neighbor_voxel.get_visibility() {
+                            VoxelVisibility::Empty => true,
+                            VoxelVisibility::Translucent => p_is_opaque,
+                            VoxelVisibility::Opaque => false,
+                        };
+
+                        if face_needs_mesh {
+                            output.groups[face_index].push(UnorientedUnitQuad { minimum: p_array });
+                        }
+                    }
+                }
+
+                p_index = p_index.wrapping_add(x_stride);
             }
+            y_index = y_index.wrapping_add(y_stride);
         }
+        z_index = z_index.wrapping_add(z_stride);
     }
 }
 
